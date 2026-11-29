@@ -130,6 +130,7 @@
       <label>作成日<input type="date" data-k="makeDate"></label>
       <label>作成者<input type="text" data-k="author" placeholder="例：山田"></label>
     </div>
+    <label>管理番号（半紙の番号。見積アプリの案件とつながります）<input type="text" data-k="ankenNo" inputmode="numeric" maxlength="8" placeholder="例：20261303"></label>
     <label>工事名<input type="text" data-k="koji" placeholder="例：○○工場 排気ダクト改修工事"></label>
     <div class="grid2">
       <label>作業日<input type="date" data-k="workDate"></label>
@@ -803,7 +804,9 @@ function fillForm() {
 }
 $$('[data-k]').forEach(e => e.addEventListener('input', () => {
   if (!cur) return;
-  const k = e.dataset.k; cur.f[k] = e.value;
+  const k = e.dataset.k;
+  if (k === 'ankenNo') { const v = e.value.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\D/g, ''); if (v !== e.value) e.value = v; }
+  cur.f[k] = e.value;
   if (k === 'author') { cfg.author = e.value; saveCfg(); }
   if (k === 'koji') setTitle();
   touch(); updCountsLater();
@@ -1120,6 +1123,18 @@ loadStore();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 showView('home'); renderList();
 (async () => {
+  // 見積アプリの半紙から来たとき：?open=指示書のid（開く）／?new=1&anken=番号&koji=…（半紙の内容を入れて新しく作る）
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('open') || qs.has('new')) {
+    history.replaceState(null, '', location.pathname);
+    if (qs.has('open') && docs.some(d => d.id === qs.get('open'))) return openDoc(qs.get('open'));
+    if (qs.get('new')) {
+      const f = { makeDate: todayStr(), author: cfg.author || '' };
+      for (const [p, k] of [['anken', 'ankenNo'], ['koji', 'koji'], ['kyaku', 'kyaku'], ['address', 'address'], ['motouke', 'motouke'], ['tanto', 'tanto']]) if (qs.get(p)) f[k] = qs.get(p);
+      const d = newDoc({ f }); docs.push(d); saveDocs(); await openDoc(d.id);
+      return toast('半紙の内容を入れた作業指示書を作りました', 3500);
+    }
+  }
   // 前回、指示書を開いたまま閉じた場合は、その続きから始める
   let rs = null; try { rs = JSON.parse(localStorage.getItem(RESUME_KEY)); } catch (e) {}
   if (rs && docs.some(d => d.id === rs.id)) {
