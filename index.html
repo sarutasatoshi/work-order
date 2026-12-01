@@ -130,7 +130,8 @@
       <label>作成日<input type="date" data-k="makeDate"></label>
       <label>作成者<input type="text" data-k="author" placeholder="例：山田"></label>
     </div>
-    <label>管理番号（半紙の番号。見積アプリの案件とつながります）<input type="text" data-k="ankenNo" inputmode="numeric" maxlength="8" placeholder="例：20261303"></label>
+    <label>管理番号（半紙の番号。入れると半紙の内容が空いている欄に入ります）<input type="text" data-k="ankenNo" inputmode="numeric" maxlength="8" placeholder="例：20261303"></label>
+    <div id="ankMsg" style="font-size:12px;margin:-4px 0 8px;color:#666" hidden></div>
     <label>工事名<input type="text" data-k="koji" placeholder="例：○○工場 排気ダクト改修工事"></label>
     <div class="grid2">
       <label>作業日<input type="date" data-k="workDate"></label>
@@ -800,6 +801,7 @@ function updCounts() {
 const updCountsLater = debounce(updCounts, 250);
 function fillForm() {
   $$('[data-k]').forEach(e => { e.value = cur.f[e.dataset.k] || ''; });
+  $('#ankMsg').hidden = true;
   renderMats(); renderPhotos(); updCounts(); setTitle();
 }
 $$('[data-k]').forEach(e => e.addEventListener('input', () => {
@@ -807,10 +809,35 @@ $$('[data-k]').forEach(e => e.addEventListener('input', () => {
   const k = e.dataset.k;
   if (k === 'ankenNo') { const v = e.value.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\D/g, ''); if (v !== e.value) e.value = v; }
   cur.f[k] = e.value;
+  if (k === 'ankenNo') fillFromAnken(e.value);
   if (k === 'author') { cfg.author = e.value; saveCfg(); }
   if (k === 'koji') setTitle();
   touch(); updCountsLater();
 }));
+/* 管理番号から半紙（見積アプリ）の内容を探す。見積アプリと同じ場所（github.io）で使っているときだけ読める */
+function ankenInfo(no) {
+  const rd = k => { try { return JSON.parse(localStorage.getItem(k)) || []; } catch (e) { return []; } };
+  const a = rd('mitsumori.anken.v1').filter(x => x.no === no).sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
+  if (a) return { from: '半紙', koji: a.kojiName || '', kyaku: a.genba || '', address: a.genbaAddr || '', motouke: a.irai || '', tanto: [a.iraiTanto, a.iraiTel].filter(Boolean).join(' ') };
+  const ms = rd('mitsumori.docs.v1').filter(x => x.ankenNo === no);
+  const m = ms.filter(x => x.status === '受注').pop() || ms[ms.length - 1];
+  if (m) return { from: '見積', koji: m.kenmei || '', kyaku: m.endClient || m.basho || '', address: '', motouke: m.toName || '', tanto: '' };
+  return null;
+}
+function fillFromAnken(no) {
+  const msg = $('#ankMsg');
+  if (!/^\d{8}$/.test(no)) { msg.hidden = !no; msg.style.color = '#666'; msg.textContent = no ? '8桁で入れてください' : ''; return; }
+  const info = ankenInfo(no);
+  msg.hidden = false;
+  if (!info) { msg.style.color = '#b06000'; msg.textContent = 'この番号の半紙・見積は、この端末の見積アプリに見つかりませんでした（番号を確かめてください）'; return; }
+  const put = [];
+  for (const [k, lb] of [['koji', '工事名'], ['kyaku', '客先'], ['address', '住所'], ['motouke', '元請'], ['tanto', '担当']]) {
+    if (info[k] && !(cur.f[k] || '').trim()) { cur.f[k] = info[k]; const el = $(`[data-k="${k}"]`); if (el) el.value = info[k]; put.push(lb); }
+  }
+  msg.style.color = '#1e7a3c';
+  msg.textContent = put.length ? `${info.from}から ${put.join('・')} を入れました` : `${info.from}の内容と同じ番号です（入っている欄はそのままにしました）`;
+  if (put.length) { setTitle(); updCountsLater(); }
+}
 // 住所などから地図を開く
 $$('[data-map]').forEach(b => b.addEventListener('click', e => {
   e.preventDefault();
@@ -959,7 +986,8 @@ $('#pvClose').addEventListener('click', () => { $('#preview').hidden = true; $('
 function fileBase() {
   const d = (cur.f.workDate || cur.f.makeDate || todayStr()).replace(/-/g, '');
   const t = (cur.f.koji || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
-  return `作業指示書_${d}${t ? '_' + t : ''}`;
+  const no = (cur.f.ankenNo || '').replace(/\D/g, '');
+  return `${no ? no + '_' : ''}作業指示書_${d}${t ? '_' + t : ''}`;
 }
 function download(file) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name;
