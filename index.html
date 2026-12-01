@@ -110,6 +110,7 @@
 <header>
   <button id="btnBack" hidden>◀ 一覧</button>
   <h1 id="hTitle">作業指示書</h1>
+  <button id="btnSync" style="font-size:12px;padding:6px 8px">☁ 同期</button>
   <button id="btnMore" hidden>⋯</button>
 </header>
 
@@ -286,7 +287,7 @@ function loadStore() {
   try { const d = JSON.parse(localStorage.getItem(DOC_KEY)); if (Array.isArray(d)) docs = d; } catch (e) {}
 }
 const saveCfg = () => { try { localStorage.setItem(SET_KEY, JSON.stringify(cfg)); } catch (e) {} };
-function saveDocs() { try { localStorage.setItem(DOC_KEY, JSON.stringify(docs)); } catch (e) { toast('保存に失敗しました: ' + e.message); } }
+function saveDocs(noSync) { try { localStorage.setItem(DOC_KEY, JSON.stringify(docs)); } catch (e) { toast('保存に失敗しました: ' + e.message); } if (noSync !== true && typeof schedSync === 'function') schedSync(); }
 const saveDocsLater = debounce(saveDocs, 400);
 function touch() { if (!cur) return; cur.updated = Date.now(); saveDocsLater(); }
 
@@ -822,7 +823,7 @@ function ankenInfo(no) {
   const ms = rd('mitsumori.docs.v1').filter(x => x.ankenNo === no);
   const m = ms.filter(x => x.status === '受注').pop() || ms[ms.length - 1];
   if (m) return { from: '見積', koji: m.kenmei || '', kyaku: m.endClient || m.basho || '', address: '', motouke: m.toName || '', tanto: '' };
-  return null;
+  return rd('workOrder.ank.v1')[no] || null;   // 同期で受け取った半紙・見積の控え
 }
 function fillFromAnken(no) {
   const msg = $('#ankMsg');
@@ -1057,7 +1058,7 @@ async function goHome() {
   if (cur) {
     if (!$('#memo').hidden) closeMemo();
     try { await summarize(); } catch (e) {}
-    if (isEmptyDoc(cur) && !photos.length) docs = docs.filter(x => x !== cur);
+    if (isEmptyDoc(cur) && !photos.length) { const gone = cur; docs = docs.filter(x => x !== gone); addTomb(gone.id); }
     saveDocs();
   }
   cur = null; photos = []; imgCache.clear(); setResume(); showView('home'); renderList();
@@ -1077,7 +1078,7 @@ async function deleteDoc(id) {
   const warn = d.exported ? '' : '\n\n※この指示書はまだ送信・保存していません。';
   if (!confirm(`「${d.f.koji || '（工事名なし）'}」を削除しますか？\n写真も消え、元に戻せません。${warn}`)) return;
   try { await dbDelRid(id); } catch (e) { toast('削除に失敗しました: ' + e.message); return; }
-  docs = docs.filter(x => x !== d); saveDocs();
+  addTomb(id); docs = docs.filter(x => x !== d); saveDocs();
   cur = null; photos = []; showView('home'); renderList(); toast('削除しました');
 }
 function renderList() {
@@ -1146,16 +1147,111 @@ function setResume() {
   } catch (e) {}
 }
 
+/* ================= 同期（見積アプリと同じ、自分のGoogleスプレッドシート） =================
+   ・送るのは文字の部分だけ（写真は撮った端末の中だけ）
+   ・同期のURLは見積アプリの設定と同じもの。同じ場所で見積アプリを使っていれば自動で使う
+   ・半紙（案件）も受け取って、管理番号から工事名などを入れるのに使う */
+var SYNC_KEY = 'workOrder.sync.v1', TOMB_KEY = 'workOrder.tomb.v1', ANK_KEY = 'workOrder.ank.v1';
+const rdJ = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+var syncSt = Object.assign({ since: 0, pushed: 0, at: 0 }, rdJ(SYNC_KEY, {}));
+var tombs = rdJ(TOMB_KEY, []), syncing = false, syncAgain = false, tSync = 0, syncErr = '';
+const SYNC_RE = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+const syncUrl = () => cfg.syncUrl || (rdJ('mitsumori.settings.v1', {}).syncUrl || '');
+const saveSync = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncSt)); localStorage.setItem(TOMB_KEY, JSON.stringify(tombs)); } catch (e) {} };
+function schedSync(ms = 4000) { if (!syncUrl()) return; clearTimeout(tSync); tSync = setTimeout(() => syncNow(), ms); }
+function addTomb(id) { tombs.push({ id, at: Date.now() }); saveSync(); schedSync(); }
+function showSync(st) {
+  const b = $('#btnSync'), u = syncUrl();
+  b.textContent = !u ? '☁ 同期' : st === 'busy' ? '☁ 同期中…' : st === 'err' ? '☁ 未同期' : '☁ 同期済み';
+  b.style.background = st === 'err' ? '#c0392b' : 'transparent';
+  b.title = !u ? '携帯とパソコンで作業指示書をそろえる設定をします' : st === 'err' ? `同期できませんでした（${syncErr}）。押すともう一度やります` : '押すと今すぐ同期します';
+}
+async function syncNow(manual) {
+  const url = syncUrl();
+  if (!url) return;
+  if (syncing) { syncAgain = true; return; }
+  syncing = true; syncAgain = false; clearTimeout(tSync); showSync('busy');
+  saveDocs(true);
+  const start = Date.now(), pushed = syncSt.pushed || 0;
+  const items = [
+    ...docs.filter(d => (d.updated || 0) > pushed && !isEmptyDoc(d)).map(d => ({ kind: 'wo', id: d.id, updatedAt: d.updated, data: d })),
+    ...tombs.filter(t => t.at > pushed).map(t => ({ kind: 'wo', id: t.id, updatedAt: t.at, deleted: true }))];
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sync', since: syncSt.since || 0, items }) });
+    if (!r.ok) throw new Error('返事 ' + r.status);
+    const res = await r.json();
+    if (!res.ok) throw new Error(res.error || '返事がおかしい');
+    const got = applyRemote(res.items || []);
+    syncSt = { since: res.now, pushed: start, at: Date.now() };
+    tombs = tombs.filter(t => t.at > start); saveSync();
+    syncErr = ''; showSync('ok');
+    if (got) toast(`ほかの端末の作業指示書を受け取りました（${got}件）`);
+    else if (manual) toast('同期しました');
+  } catch (e) {
+    syncErr = e.message || String(e); showSync('err');
+    if (manual) toast('同期できませんでした：' + syncErr + '。電波のある所でもう一度押してください', 5000);
+  } finally {
+    syncing = false; if (syncAgain) schedSync(800);
+  }
+}
+function applyRemote(items) {
+  let n = 0; const ank = rdJ(ANK_KEY, {});
+  for (const it of items) {
+    if (it.kind === 'anken' || it.kind === 'doc') {   // 管理番号から入れるための控え
+      const x = it.data;
+      if (it.kind === 'anken') {
+        const no = x && x.no; if (!no) continue;
+        if (it.deleted) continue;
+        ank[no] = { from: '半紙', t: x.updatedAt || 0, koji: x.kojiName || '', kyaku: x.genba || '', address: x.genbaAddr || '', motouke: x.irai || '', tanto: [x.iraiTanto, x.iraiTel].filter(Boolean).join(' ') };
+      } else if (x && x.ankenNo && !(ank[x.ankenNo] && ank[x.ankenNo].from === '半紙') && (x.status === '受注' || !ank[x.ankenNo])) {
+        ank[x.ankenNo] = { from: '見積', t: x.updatedAt || 0, koji: x.kenmei || '', kyaku: x.endClient || x.basho || '', address: '', motouke: x.toName || '', tanto: '' };
+      }
+      continue;
+    }
+    if (it.kind !== 'wo') continue;
+    const i = docs.findIndex(d => d.id === it.id), loc = docs[i];
+    if (loc && (loc.updated || 0) >= it.updatedAt) continue;
+    if (!loc && (it.deleted || tombs.some(t => t.id === it.id))) continue;
+    n++;
+    if (it.deleted) {
+      docs.splice(i, 1); dbDelRid(it.id).catch(() => {});
+      if (cur === loc) { cur = null; photos = []; setResume(); showView('home'); toast('この作業指示書は、ほかの端末で削除されました', 4000); }
+      continue;
+    }
+    if (!it.data) continue;
+    const nv = Object.assign({}, it.data);
+    if (loc && loc.count) { nv.thumb = loc.thumb; nv.thumbKey = loc.thumbKey; nv.count = loc.count; }   // 写真はこの端末のものを出す
+    else if (!loc) nv.count = 0;
+    if (loc) { for (const k of Object.keys(loc)) delete loc[k]; Object.assign(loc, nv); if (loc === cur) fillForm(); } else docs.push(nv);
+  }
+  try { localStorage.setItem(ANK_KEY, JSON.stringify(ank)); } catch (e) {}
+  if (n) { saveDocs(true); if (!cur) renderList(); }
+  return n;
+}
+$('#btnSync').addEventListener('click', () => {
+  if (syncUrl()) return syncNow(true);
+  const u = (prompt('見積アプリの「設定」→「同期のURL」と同じURLを貼り付けてください。\n（https://script.google.com/macros/s/…/exec）\n人に教えないでください。') || '').trim();
+  if (!u) return;
+  if (!SYNC_RE.test(u)) return toast('URLの形が違います。「https://script.google.com/macros/s/」で始まり「/exec」で終わるURLです', 5000);
+  cfg.syncUrl = u; saveCfg(); syncSt = { since: 0, pushed: 0, at: 0 }; saveSync(); syncNow(true);
+});
+setInterval(() => { if (document.visibilityState === 'visible' && syncUrl() && !syncing) syncNow(); }, 180000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && syncUrl()) syncNow(); });
+
 /* ================= 起動 ================= */
 loadStore();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 showView('home'); renderList();
+showSync(syncSt.at ? 'ok' : '');
+if (syncUrl() && !/[?&]open=/.test(location.search)) syncNow();
 (async () => {
   // 見積アプリの半紙から来たとき：?open=指示書のid（開く）／?new=1&anken=番号&koji=…（半紙の内容を入れて新しく作る）
   const qs = new URLSearchParams(location.search);
   if (qs.has('open') || qs.has('new')) {
     history.replaceState(null, '', location.pathname);
+    if (qs.has('open') && !docs.some(d => d.id === qs.get('open')) && syncUrl()) { busy(true, '同期しています…'); try { await syncNow(); } finally { busy(false); } }
     if (qs.has('open') && docs.some(d => d.id === qs.get('open'))) return openDoc(qs.get('open'));
+    if (qs.has('open')) toast('その作業指示書は、この端末にまだありません（同期をお待ちください）', 4000);
     if (qs.get('new')) {
       const f = { makeDate: todayStr(), author: cfg.author || '' };
       for (const [p, k] of [['anken', 'ankenNo'], ['koji', 'koji'], ['kyaku', 'kyaku'], ['address', 'address'], ['motouke', 'motouke'], ['tanto', 'tanto']]) if (qs.get(p)) f[k] = qs.get(p);
