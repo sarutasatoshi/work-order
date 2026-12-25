@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="作業指示書">
+<meta name="apple-mobile-web-app-title" content="作業依頼書">
 <meta name="theme-color" content="#2b3f63">
-<title>作業指示書</title>
+<title>作業依頼書</title>
 <style>
   :root { --main:#2b3f63; --accent:#c9771a; --bg:#eceff3; --line:#d3d9e0; --text:#1d2329; }
   * { box-sizing: border-box; }
@@ -109,7 +109,7 @@
 <body>
 <header>
   <button id="btnBack" hidden>◀ 一覧</button>
-  <h1 id="hTitle">作業指示書</h1>
+  <h1 id="hTitle">作業依頼書</h1>
   <button id="btnSync" style="font-size:12px;padding:6px 8px">☁ 同期</button>
   <button id="btnMore" hidden>⋯</button>
 </header>
@@ -278,8 +278,8 @@ const DOC_KEY = 'workOrder.docs.v1';
 const SET_KEY = 'workOrder.settings.v1';
 let cfg = { author: '' };
 let docs = [];
-let cur = null;     // 開いている指示書
-let photos = [];    // 開いている指示書の写真
+let cur = null;     // 開いている依頼書
+let photos = [];    // 開いている依頼書の写真
 const newDoc = o => Object.assign({ id: uid(), created: Date.now(), updated: Date.now(), exported: 0, count: 0, thumb: '', thumbKey: '',
   f: { makeDate: todayStr(), author: cfg.author || '' }, mats: [] }, o);
 function loadStore() {
@@ -334,7 +334,7 @@ async function putImg(p) {
 }
 // 新しい写真を保存（分けて保存できないときは、記録に写真ごと保存する）
 async function addPhotoRec(p) { try { await putImg(p); } catch (e) {} await dbPut(p); }
-// 指示書の写真を読み込む。古い形式（記録に写真が入っている）は、ここで移し替える
+// 依頼書の写真を読み込む。古い形式（記録に写真が入っている）は、ここで移し替える
 async function loadRecs(rid) {
   const ps = await dbByRid(rid);
   for (const p of ps) {
@@ -480,9 +480,9 @@ function section(pg, r, n, label, lines) {
 async function buildLayout(d, phs, withImages = true) {
   const f = d.f, pages = [];
   /* ---- 1ページ目：雛形どおり ---- */
-  const p1 = newPage('作業指示書'); pages.push(p1);
+  const p1 = newPage('作業依頼書'); pages.push(p1);
   p1.boxes.push([1, 1, 2, 5], [1, 6, 1, 15], [2, 6, 2, 15]);
-  p1.cells.push({ r: 1, r2: 2, c: 1, c2: 5, k: 'title', text: '◎作業指示書' });
+  p1.cells.push({ r: 1, r2: 2, c: 1, c2: 5, k: 'title', text: '◎作業依頼書' });
   p1.cells.push({ r: 1, c: 6, c2: 15, k: 'sm', text: '作成日　　' + jpDate(f.makeDate) });
   p1.cells.push({ r: 2, c: 6, c2: 15, k: 'sm', text: '作成者　　' + (f.author || '') });
   const one = (r, c1, c2, label, val) => {
@@ -779,7 +779,7 @@ async function buildXlsx(pages) {
 }
 
 /* ================= 入力画面 ================= */
-function setTitle() { $('#hTitle').textContent = (cur && cur.f.koji) || '新しい作業指示書'; }
+function setTitle() { $('#hTitle').textContent = (cur && cur.f.koji) || '新しい作業依頼書'; }
 function updCounts() {
   if (!cur) return;
   const al = allocate(cur);
@@ -988,7 +988,7 @@ function fileBase() {
   const d = (cur.f.workDate || cur.f.makeDate || todayStr()).replace(/-/g, '');
   const t = (cur.f.koji || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
   const no = (cur.f.ankenNo || '').replace(/\D/g, '');
-  return `${no ? no + '_' : ''}作業指示書_${d}${t ? '_' + t : ''}`;
+  return `${no ? no + '_' : ''}作業依頼書_${d}${t ? '_' + t : ''}`;
 }
 function download(file) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name;
@@ -996,7 +996,7 @@ function download(file) {
 }
 let outFiles = null;
 async function share(files) {
-  const text = ['作業指示書', cur.f.koji, workDateStr(cur.f)].filter(Boolean).join('　');
+  const text = ['作業依頼書', cur.f.koji, workDateStr(cur.f)].filter(Boolean).join('　');
   if (navigator.canShare && navigator.canShare({ files })) {
     try { await navigator.share({ files, title: text }); markExported(); }
     catch (e) { if (e.name !== 'AbortError') { toast('共有できなかったので保存します'); files.forEach(download); markExported(); } }
@@ -1043,7 +1043,7 @@ function showView(v) {
   const home = v === 'home';
   $('#home').hidden = !home; $('#edit').hidden = home; $('#bbar').hidden = home;
   $('#btnBack').hidden = home; $('#btnMore').hidden = home;
-  if (home) $('#hTitle').textContent = '作業指示書';
+  if (home) $('#hTitle').textContent = '作業依頼書';
   window.scrollTo(0, 0);
 }
 async function openDoc(id) {
@@ -1075,7 +1075,7 @@ async function duplicateDoc(id) {
 }
 async function deleteDoc(id) {
   const d = docs.find(x => x.id === id); if (!d) return;
-  const warn = d.exported ? '' : '\n\n※この指示書はまだ送信・保存していません。';
+  const warn = d.exported ? '' : '\n\n※この依頼書はまだ送信・保存していません。';
   if (!confirm(`「${d.f.koji || '（工事名なし）'}」を削除しますか？\n写真も消え、元に戻せません。${warn}`)) return;
   try { await dbDelRid(id); } catch (e) { toast('削除に失敗しました: ' + e.message); return; }
   addTomb(id); docs = docs.filter(x => x !== d); saveDocs();
@@ -1089,7 +1089,7 @@ function renderList() {
   };
   const shown = docs.slice().sort((a, b) => b.updated - a.updated).filter(d => words.every(w => hay(d).includes(w)));
   const list = $('#list'); list.innerHTML = '';
-  if (!docs.length) { list.appendChild(el('p', 'empty', 'まだ作業指示書がありません。\n右上の「＋ 新規作成」から始めてください。')); return; }
+  if (!docs.length) { list.appendChild(el('p', 'empty', 'まだ作業依頼書がありません。\n右上の「＋ 新規作成」から始めてください。')); return; }
   if (!shown.length) { list.appendChild(el('p', 'empty', '見つかりませんでした')); return; }
   for (const d of shown) {
     const card = el('div', 'card'); card.dataset.id = d.id;
@@ -1119,9 +1119,9 @@ $('#list').addEventListener('click', e => {
 });
 $('#btnMore').addEventListener('click', () => {
   const id = cur.id;
-  actionSheet('この作業指示書', add => {
+  actionSheet('この作業依頼書', add => {
     add('📄 複製して新しく作る', '写真以外をコピーします（作業日は空、部材は未発注に戻ります）', () => duplicateDoc(id));
-    add('🗑 この作業指示書を削除', '元に戻せません', () => deleteDoc(id), 'danger');
+    add('🗑 この作業依頼書を削除', '元に戻せません', () => deleteDoc(id), 'danger');
     add('閉じる', '', null);
   });
 });
@@ -1138,7 +1138,7 @@ window.addEventListener('pagehide', saveNow);
 window.addEventListener('blur', saveNow);
 // 保存などで思わぬ失敗があったときは画面に出す（黙って消えないように）
 window.addEventListener('unhandledrejection', e => toast('うまく処理できませんでした: ' + ((e.reason && e.reason.message) || e.reason), 5000));
-// 次に開いたとき、作業していた指示書（とメモ入力中の写真）に戻れるように覚えておく
+// 次に開いたとき、作業していた依頼書（とメモ入力中の写真）に戻れるように覚えておく
 const RESUME_KEY = 'workOrder.resume.v1';
 function setResume() {
   try {
@@ -1164,7 +1164,7 @@ function showSync(st) {
   const b = $('#btnSync'), u = syncUrl();
   b.textContent = !u ? '☁ 同期' : st === 'busy' ? '☁ 同期中…' : st === 'err' ? '☁ 未同期' : '☁ 同期済み';
   b.style.background = st === 'err' ? '#c0392b' : 'transparent';
-  b.title = !u ? '携帯とパソコンで作業指示書をそろえる設定をします' : st === 'err' ? `同期できませんでした（${syncErr}）。押すともう一度やります` : '押すと今すぐ同期します';
+  b.title = !u ? '携帯とパソコンで作業依頼書をそろえる設定をします' : st === 'err' ? `同期できませんでした（${syncErr}）。押すともう一度やります` : '押すと今すぐ同期します';
 }
 async function syncNow(manual) {
   const url = syncUrl();
@@ -1185,7 +1185,7 @@ async function syncNow(manual) {
     syncSt = { since: res.now, pushed: start, at: Date.now() };
     tombs = tombs.filter(t => t.at > start); saveSync();
     syncErr = ''; showSync('ok');
-    if (got) toast(`ほかの端末の作業指示書を受け取りました（${got}件）`);
+    if (got) toast(`ほかの端末の作業依頼書を受け取りました（${got}件）`);
     else if (manual) toast('同期しました');
   } catch (e) {
     syncErr = e.message || String(e); showSync('err');
@@ -1215,7 +1215,7 @@ function applyRemote(items) {
     n++;
     if (it.deleted) {
       docs.splice(i, 1); dbDelRid(it.id).catch(() => {});
-      if (cur === loc) { cur = null; photos = []; setResume(); showView('home'); toast('この作業指示書は、ほかの端末で削除されました', 4000); }
+      if (cur === loc) { cur = null; photos = []; setResume(); showView('home'); toast('この作業依頼書は、ほかの端末で削除されました', 4000); }
       continue;
     }
     if (!it.data) continue;
@@ -1245,21 +1245,21 @@ showView('home'); renderList();
 showSync(syncSt.at ? 'ok' : '');
 if (syncUrl() && !/[?&]open=/.test(location.search)) syncNow();
 (async () => {
-  // 見積アプリの半紙から来たとき：?open=指示書のid（開く）／?new=1&anken=番号&koji=…（半紙の内容を入れて新しく作る）
+  // 見積アプリの半紙から来たとき：?open=依頼書のid（開く）／?new=1&anken=番号&koji=…（半紙の内容を入れて新しく作る）
   const qs = new URLSearchParams(location.search);
   if (qs.has('open') || qs.has('new')) {
     history.replaceState(null, '', location.pathname);
     if (qs.has('open') && !docs.some(d => d.id === qs.get('open')) && syncUrl()) { busy(true, '同期しています…'); try { await syncNow(); } finally { busy(false); } }
     if (qs.has('open') && docs.some(d => d.id === qs.get('open'))) return openDoc(qs.get('open'));
-    if (qs.has('open')) toast('その作業指示書は、この端末にまだありません（同期をお待ちください）', 4000);
+    if (qs.has('open')) toast('その作業依頼書は、この端末にまだありません（同期をお待ちください）', 4000);
     if (qs.get('new')) {
       const f = { makeDate: todayStr(), author: cfg.author || '' };
       for (const [p, k] of [['anken', 'ankenNo'], ['koji', 'koji'], ['kyaku', 'kyaku'], ['address', 'address'], ['motouke', 'motouke'], ['tanto', 'tanto']]) if (qs.get(p)) f[k] = qs.get(p);
       const d = newDoc({ f }); docs.push(d); saveDocs(); await openDoc(d.id);
-      return toast('半紙の内容を入れた作業指示書を作りました', 3500);
+      return toast('半紙の内容を入れた作業依頼書を作りました', 3500);
     }
   }
-  // 前回、指示書を開いたまま閉じた場合は、その続きから始める
+  // 前回、依頼書を開いたまま閉じた場合は、その続きから始める
   let rs = null; try { rs = JSON.parse(localStorage.getItem(RESUME_KEY)); } catch (e) {}
   if (rs && docs.some(d => d.id === rs.id)) {
     await openDoc(rs.id);
