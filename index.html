@@ -67,6 +67,7 @@
   .phgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; margin-top:10px; }
   .pcard { background:#f6f8fa; border:1px solid var(--line); border-radius:10px; overflow:hidden; cursor:pointer; }
   .pcard .pim { aspect-ratio:4/3; background:#dde3e8 center/contain no-repeat; }
+  .pcard .pim.wait { display:flex; align-items:center; justify-content:center; text-align:center; padding:8px; font-size:12px; color:#5b6872; white-space:pre-line; }
   .pcard .pno { font-size:12px; font-weight:700; padding:5px 8px 0; color:var(--main); }
   .pcard .pmemo { font-size:12px; padding:2px 8px 7px; color:#4a5560; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .pcard .pmemo.faint { color:#9aa4ad; }
@@ -273,14 +274,14 @@ function busy(on, msg = '作成中…') { const b = $('#busy'); b.textContent = 
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 const toBlob = (cv, type, q) => new Promise(r => cv.toBlob(r, type, q));
 
-/* ================= 保存（端末内のみ） ================= */
+/* ================= 保存（端末の中。同期していれば、写真もGoogleドライブに預ける） ================= */
 const DOC_KEY = 'workOrder.docs.v1';
 const SET_KEY = 'workOrder.settings.v1';
 let cfg = { author: '' };
 let docs = [];
 let cur = null;     // 開いている依頼書
 let photos = [];    // 開いている依頼書の写真
-const newDoc = o => Object.assign({ id: uid(), created: Date.now(), updated: Date.now(), exported: 0, count: 0, thumb: '', thumbKey: '',
+const newDoc = o => Object.assign({ id: uid(), created: Date.now(), updated: Date.now(), exported: 0, count: 0, thumb: '', thumbKey: '', ph: [], phx: [],
   f: { makeDate: todayStr(), author: cfg.author || '' }, mats: [] }, o);
 function loadStore() {
   try { const c = JSON.parse(localStorage.getItem(SET_KEY)); if (c) cfg = Object.assign(cfg, c); } catch (e) {}
@@ -349,7 +350,25 @@ async function loadRecs(rid) {
   }
   return ps.filter(p => p.blob);
 }
-const sortedPhotos = () => photos.slice().sort((a, b) => a.order - b.order);
+const sortedPhotos = () => photos.slice().sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
+/* ---- 写真の一覧（依頼書の ph）。中身は端末のimgsとGoogleドライブにあり、ph には順番・回転・メモだけを書いて同期する ----
+   phx＝消した写真のid。m＝その写真のメモなどを直した時刻（2人が直したら新しい方を使う） */
+const phMeta = p => ({ id: p.id, order: p.order || 0, w: p.w, h: p.h, rot: p.rot || 0, memo: p.memo || '', v: p.v, m: p.m || 0 });
+function setPh() { if (cur) cur.ph = sortedPhotos().map(phMeta); }
+function mergePh(a, b) {   // どちらかにある写真は残す。どちらかで消した写真は消す
+  const x = new Set([...(a.phx || []), ...(b.phx || [])]), by = new Map();
+  for (const p of [...(a.ph || []), ...(b.ph || [])]) { const o = by.get(p.id); if (!x.has(p.id) && (!o || (p.m || 0) > (o.m || 0))) by.set(p.id, p); }
+  return { ph: [...by.values()].map(phMeta).sort((p, q) => p.order - q.order || (p.id < q.id ? -1 : 1)), phx: [...x].sort() };
+}
+const samePh = (d, r) => JSON.stringify([(d.ph || []).map(phMeta), (d.phx || []).slice().sort()]) === JSON.stringify([r.ph, r.phx]);
+/* 端末にある写真と一覧を合わせて、画面に出す写真（中身がまだ届いていないものは blob なし）を作る */
+async function loadPhotos(d) {
+  const recs = new Map((await loadRecs(d.id)).map(p => [p.id, p])), gone = new Set(d.phx || []);
+  const r = mergePh(d, { ph: [...recs.values()] });
+  for (const id of recs.keys()) if (gone.has(id)) dbDel(id).catch(() => {});
+  if (!samePh(d, r)) { d.ph = r.ph; d.phx = r.phx; bumpRev(d); saveDocs(); }
+  return r.ph.map(m => Object.assign({}, recs.get(m.id) || { rid: d.id, blob: null }, m));
+}
 
 /* ================= 画像 ================= */
 function loadImg(src) {
@@ -389,6 +408,7 @@ async function compose(p, maxSide) {
 const thumbs = new Map(); // `${id}:${v}:${rot}` → Promise<URL>
 function thumbOf(p) {
   const key = `${p.id}:${p.v}:${p.rot || 0}`;
+  if (!p.blob) return Promise.reject(new Error('写真がまだ届いていません'));
   if (!thumbs.has(key)) thumbs.set(key, compose(p, 500).then(cv => toBlob(cv, 'image/jpeg', 0.8)).then(b => URL.createObjectURL(b)));
   return thumbs.get(key);
 }
@@ -880,7 +900,8 @@ function renderPhotos() {
   const ps = sortedPhotos();
   ps.forEach((p, i) => {
     const c = el('div', 'pcard'); c.dataset.id = p.id;
-    const im = el('div', 'pim'); thumbOf(p).then(u => { im.style.backgroundImage = `url("${u}")`; }).catch(() => {});
+    const im = el('div', 'pim' + (p.blob ? '' : ' wait'), p.blob ? '' : waitText(p));
+    if (p.blob) thumbOf(p).then(u => { im.style.backgroundImage = `url("${u}")`; }).catch(() => {});
     c.append(im, el('div', 'pno', `No.${i + 1}`), el('div', 'pmemo' + (p.memo ? '' : ' faint'), p.memo ? p.memo.replace(/\n/g, ' ') : 'タップしてメモ'));
     grid.appendChild(c);
   });
@@ -898,17 +919,17 @@ $('#btnPick').addEventListener('click', () => $('#libIn').click());
     for (const f of files) {
       try {
         const { blob, w, h } = await normalizeImage(f);
-        const p = { id: uid(), rid: cur.id, order: ++order, blob, w, h, rot: 0, memo: '', v: uid() };
+        const p = { id: uid(), rid: cur.id, order: ++order, blob, w, h, rot: 0, memo: '', v: uid(), m: Date.now() };
         await addPhotoRec(p); photos.push(p);
       } catch (err) { toast('写真を読み込めませんでした: ' + err.message); }
     }
   } finally { busy(false); }
-  touch(); renderPhotos(); summarizeLater();
+  setPh(); touch(); renderPhotos(); summarizeLater();
 }));
 window.addPhotoFiles = async files => { // 動作確認用
   let order = photos.reduce((m, p) => Math.max(m, p.order), -1);
-  for (const f of files) { const { blob, w, h } = await normalizeImage(f); const p = { id: uid(), rid: cur.id, order: ++order, blob, w, h, rot: 0, memo: '', v: uid() }; await addPhotoRec(p); photos.push(p); }
-  renderPhotos(); summarizeLater();
+  for (const f of files) { const { blob, w, h } = await normalizeImage(f); const p = { id: uid(), rid: cur.id, order: ++order, blob, w, h, rot: 0, memo: '', v: uid(), m: Date.now() }; await addPhotoRec(p); photos.push(p); }
+  setPh(); touch(); renderPhotos(); summarizeLater();
 };
 function actionSheet(title, build) {
   $('#shTitle').textContent = title;
@@ -922,23 +943,27 @@ function actionSheet(title, build) {
   $('#sheet').hidden = false;
 }
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('#sheet').hidden = true; });
-async function savePhoto(p) { await dbPut(p); touch(); }
+async function savePhoto(p) { p.m = Date.now(); setPh(); touch(); if (p.blob) await dbPut(p); }
 $('#phGrid').addEventListener('click', e => {
   const c = e.target.closest('.pcard'); if (!c) return;
   const ps = sortedPhotos(), i = ps.findIndex(p => p.id === c.dataset.id), p = ps[i];
+  if (!p.blob) { phMiss.delete(p.id); getPhotos(); }   // まだ届いていない写真は、押すともう一度取りに行く
   actionSheet(`写真 No.${i + 1}`, add => {
     add('📝 メモを書く', '', () => openMemo(i), 'primary');
     add('⟳ 90度回転', '', async () => { p.rot = ((p.rot || 0) + 90) % 360; await savePhoto(p); renderPhotos(); summarizeLater(); });
     if (i > 0) add('↑ 1つ前と入れ替え', '', () => swap(ps[i], ps[i - 1]));
     if (i < ps.length - 1) add('↓ 1つ後と入れ替え', '', () => swap(ps[i], ps[i + 1]));
     add('🗑 この写真を削除', '元に戻せません', async () => {
-      if (!confirm(`写真 No.${i + 1} を削除しますか？`)) return;
-      photos = photos.filter(x => x !== p); imgCache.delete(p.id); await dbDel(p.id); touch(); renderPhotos(); summarizeLater();
+      if (!confirm(`写真 No.${i + 1} を削除しますか？${syncUrl() ? '\nほかの人の画面からも消えます。' : ''}`)) return;
+      photos = photos.filter(x => x.id !== p.id); imgCache.delete(p.id); cur.phx = [...(cur.phx || []), p.id]; setPh(); delFiles([p.id]);
+      touch(); renderPhotos(); summarizeLater(); await dbDel(p.id);
     }, 'danger');
     add('閉じる', '', null);
   });
 });
-async function swap(a, b) { const t = a.order; a.order = b.order; b.order = t; await dbPut(a); await dbPut(b); touch(); renderPhotos(); summarizeLater(); }
+async function swap(a, b) {
+  sortedPhotos().forEach((x, i) => { if (x.order !== i) { x.order = i; x.m = Date.now(); } });   // 2人の写真が合わさって同じ順番になっていることがある
+  const t = a.order; a.order = b.order; b.order = t; await savePhoto(a); await savePhoto(b); renderPhotos(); summarizeLater(); }
 /* ---- 写真のメモ ---- */
 let mi = -1;
 function openMemo(i) {
@@ -948,7 +973,7 @@ function openMemo(i) {
   $('#mPrev').disabled = i === 0; $('#mNext').disabled = i === ps.length - 1;
   $('#mText').value = p.memo || ''; memoCount();
   const im = $('#mImg'); im.removeAttribute('src');
-  thumbOf(p).then(u => { if (mi === i) im.src = u; });
+  thumbOf(p).then(u => { if (mi === i) im.src = u; }).catch(() => {});
   $('#memo').hidden = false; setResume();
 }
 function memoCount() {
@@ -971,10 +996,18 @@ $('#mPrev').addEventListener('click', () => closeMemo(mi - 1));
 $('#mNext').addEventListener('click', () => closeMemo(mi + 1));
 
 /* ================= 仕上がり・出力 ================= */
+/* 仕上がりに使う写真。まだ届いていない写真があれば取りに行き、だめなら聞く */
+async function readyPhotos() {
+  if (photos.some(p => !p.blob)) { busy(true, '写真を読み込んでいます…'); try { phMiss.clear(); await getPhotos(); } finally { busy(false); } }
+  const n = photos.filter(p => !p.blob).length;
+  if (n && !confirm(`写真が${n}枚、まだ届いていません。\nこのまま、届いている写真だけで作りますか？`)) return null;
+  return sortedPhotos().filter(p => p.blob);
+}
 $('#btnPreview').addEventListener('click', async () => {
+  const ps = await readyPhotos(); if (!ps) return;
   busy(true, '仕上がりを作成中…');
   try {
-    const pages = await buildLayout(cur, sortedPhotos());
+    const pages = await buildLayout(cur, ps);
     const box = $('#pvBox'); box.innerHTML = '';
     const dpi = Math.min(220, Math.max(110, (Math.min(box.clientWidth || window.innerWidth, 900) * (window.devicePixelRatio || 1)) / (PAGE_W / 25.4)));
     pages.forEach((pg, i) => { box.appendChild(el('div', 'pvcap', `${i + 1}ページ目（${pg.name}）`)); box.appendChild(renderPage(pg, dpi)); });
@@ -1004,9 +1037,10 @@ async function share(files) {
 }
 function markExported() { if (!cur) return; cur.exported = Date.now(); saveDocs(); }
 $('#btnOut').addEventListener('click', async () => {
+  const ps = await readyPhotos(); if (!ps) return;
   busy(true, 'PDFとExcelを作成中…');
   try {
-    const pages = await buildLayout(cur, sortedPhotos());
+    const pages = await buildLayout(cur, ps);
     const cvs = pages.map(pg => renderPage(pg, 200));
     const pdf = new File([await buildPdf(cvs)], fileBase() + '.pdf', { type: 'application/pdf' });
     const xlsx = new File([await buildXlsx(pages)], fileBase() + '.xlsx', { type: XLSX_MIME });
@@ -1018,7 +1052,7 @@ $('#btnOut').addEventListener('click', async () => {
   finally { busy(false); }
 });
 window.makeOutFiles = async () => { // 動作確認用
-  const pages = await buildLayout(cur, sortedPhotos());
+  const pages = await buildLayout(cur, sortedPhotos().filter(p => p.blob));
   return { pdf: await buildPdf(pages.map(pg => renderPage(pg, 200))), xlsx: await buildXlsx(pages), pages: pages.length };
 };
 $('#rBoth').addEventListener('click', () => share([outFiles.pdf, outFiles.xlsx]));
@@ -1032,7 +1066,7 @@ async function summarize() {
   const r = cur; if (!r) return;
   const ps = sortedPhotos(); r.count = ps.length;
   const f = ps[0], key = f ? `${f.id}:${f.v}:${f.rot || 0}` : '';
-  if (key !== r.thumbKey) {
+  if (key !== r.thumbKey && !(f && !f.blob)) {
     r.thumbKey = key; r.thumb = '';
     if (f) try { r.thumb = (await compose(f, 160)).toDataURL('image/jpeg', 0.6); } catch (e) {}
   }
@@ -1049,11 +1083,13 @@ function showView(v) {
 async function openDoc(id) {
   const d = docs.find(x => x.id === id); if (!d) return;
   cur = d; photos = []; imgCache.clear();
-  try { photos = await loadRecs(id); } catch (e) { toast('写真を読めませんでした: ' + e.message); }
-  showView('edit'); fillForm(); setResume();
+  let ps = null; try { ps = await loadPhotos(d); } catch (e) { toast('写真を読めませんでした: ' + e.message); }
+  if (cur !== d) return;   // 読み込む間に、ほかの画面へ移った
+  photos = ps || (d.ph || []).map(m => Object.assign({ rid: id, blob: null }, m));
+  showView('edit'); fillForm(); setResume(); phMiss.clear(); getPhotos();
 }
 const isEmptyDoc = d => !Object.entries(d.f).some(([k, v]) => k !== 'makeDate' && k !== 'author' && String(v || '').trim())
-  && !d.mats.some(m => (m.name || '').trim()) && !d.count;
+  && !d.mats.some(m => (m.name || '').trim()) && !d.count && !(d.ph || []).length;
 async function goHome() {
   if (cur) {
     if (!$('#memo').hidden) closeMemo();
@@ -1078,7 +1114,7 @@ async function deleteDoc(id) {
   const warn = d.exported ? '' : '\n\n※この依頼書はまだ送信・保存していません。';
   if (!confirm(`「${d.f.koji || '（工事名なし）'}」を削除しますか？\n写真も消え、元に戻せません。${warn}`)) return;
   try { await dbDelRid(id); } catch (e) { toast('削除に失敗しました: ' + e.message); return; }
-  addTomb(id); docs = docs.filter(x => x !== d); saveDocs();
+  addTomb(id, d); docs = docs.filter(x => x !== d); saveDocs();
   cur = null; photos = []; showView('home'); renderList(); toast('削除しました');
 }
 function renderList() {
@@ -1148,7 +1184,8 @@ function setResume() {
 }
 
 /* ================= 同期（見積アプリと同じ、自分のGoogleスプレッドシート） =================
-   ・送るのは文字の部分だけ（写真は撮った端末の中だけ）
+   ・文字と写真の一覧はスプレッドシート、写真そのものはGoogleドライブに預ける。写真は、その依頼書を開いた端末だけが受け取る
+   ・2人が同じ依頼書を直していたら、文字は新しい方、写真は両方を残す
    ・同期のURLは見積アプリの設定と同じもの。同じ場所で見積アプリを使っていれば自動で使う
    ・半紙（案件）も受け取って、管理番号から工事名などを入れるのに使う */
 var SYNC_KEY = 'workOrder.sync.v1', TOMB_KEY = 'workOrder.tomb.v1', ANK_KEY = 'workOrder.ank.v1';
@@ -1159,10 +1196,18 @@ const SYNC_RE = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
 const syncUrl = () => cfg.syncUrl || (rdJ('mitsumori.settings.v1', {}).syncUrl || '');
 const saveSync = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncSt)); localStorage.setItem(TOMB_KEY, JSON.stringify(tombs)); } catch (e) {} };
 function schedSync(ms = 4000) { if (!syncUrl()) return; clearTimeout(tSync); tSync = setTimeout(() => syncNow(), ms); }
-function addTomb(id) { tombs.push({ id, at: Date.now() }); saveSync(); schedSync(); }
+function addTomb(id, d) { tombs.push({ id, at: Math.max(Date.now(), revOf(d || {}) + 1), base: syncBase()[id] || 0, f: ((d && d.ph) || []).map(p => p.id) }); saveSync(); schedSync(); }
+/* 依頼書の版。画面の「更新」（updated）は人が直した時刻、rev は写真の一覧を合わせただけのときに進める */
+const revOf = d => Math.max(d.updated || 0, d.rev || 0);
+function bumpRev(d) { d.rev = Math.max(Date.now(), revOf(d) + 1); }
+/* base：Googleにある版の時刻。これと違えば、送るものがある */
+function syncBase() {
+  if (!syncSt.base) { syncSt.base = {}; if (syncSt.since) for (const d of docs) if ((d.updated || 0) <= (syncSt.pushed || 0)) syncSt.base[d.id] = d.updated || 0; }
+  return syncSt.base;
+}
 function showSync(st) {
   const b = $('#btnSync'), u = syncUrl();
-  b.textContent = !u ? '☁ 同期' : st === 'busy' ? '☁ 同期中…' : st === 'err' ? '☁ 未同期' : '☁ 同期済み';
+  b.textContent = !u ? '☁ 同期' : st === 'busy' ? '☁ 同期中…' : st === 'err' ? '☁ 未同期' : phLeft ? `☁ 写真 あと${phLeft}` : '☁ 同期済み';
   b.style.background = st === 'err' ? '#c0392b' : 'transparent';
   b.title = !u ? '携帯とパソコンで作業依頼書をそろえる設定をします' : st === 'err' ? `同期できませんでした（${syncErr}）。押すともう一度やります` : '押すと今すぐ同期します';
 }
@@ -1172,19 +1217,23 @@ async function syncNow(manual) {
   if (syncing) { syncAgain = true; return; }
   syncing = true; syncAgain = false; clearTimeout(tSync); showSync('busy');
   saveDocs(true);
-  const start = Date.now(), pushed = syncSt.pushed || 0;
+  const start = Date.now(), S = syncSt, B = syncBase(), sent = tombs.slice();
   const items = [
-    ...docs.filter(d => (d.updated || 0) > pushed && !isEmptyDoc(d)).map(d => ({ kind: 'wo', id: d.id, updatedAt: d.updated, data: d })),
-    ...tombs.filter(t => t.at > pushed).map(t => ({ kind: 'wo', id: t.id, updatedAt: t.at, deleted: true }))];
+    ...docs.filter(d => B[d.id] !== revOf(d) && !isEmptyDoc(d)).map(d => ({ kind: 'wo', id: d.id, updatedAt: revOf(d), base: B[d.id] || 0, data: d })),
+    ...sent.map(t => ({ kind: 'wo', id: t.id, updatedAt: t.at, base: t.base || 0, deleted: true }))];
   try {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'sync', since: syncSt.since || 0, items }) });
     if (!r.ok) throw new Error('返事 ' + r.status);
     const res = await r.json();
     if (!res.ok) throw new Error(res.error || '返事がおかしい');
-    const got = applyRemote(res.items || []);
-    syncSt = { since: res.now, pushed: start, at: Date.now() };
-    tombs = tombs.filter(t => t.at > start); saveSync();
-    syncErr = ''; showSync('ok');
+    if (syncSt !== S) return;   // 途中で同期先が変わった
+    const conf = (res.conf || []).filter(c => c.kind === 'wo'), cs = new Set(conf.map(c => c.id));
+    for (const it of items) if (!cs.has(it.id)) { if (it.deleted) delete B[it.id]; else B[it.id] = it.updatedAt; }
+    tombs = tombs.filter(t => !sent.includes(t));
+    for (const t of sent) if (!cs.has(t.id) && t.f && t.f.length) delFiles(t.f);
+    const got = applyRemote(res.items || []) + takeConf(conf);
+    Object.assign(syncSt, { since: res.now, pushed: start, at: Date.now() }); saveSync();
+    syncErr = ''; showSync('ok'); sendFiles(manual);
     if (got) toast(`ほかの端末の作業依頼書を受け取りました（${got}件）`);
     else if (manual) toast('同期しました');
   } catch (e) {
@@ -1209,31 +1258,152 @@ function applyRemote(items) {
       continue;
     }
     if (it.kind !== 'wo') continue;
-    const i = docs.findIndex(d => d.id === it.id), loc = docs[i];
-    if (loc && (loc.updated || 0) >= it.updatedAt) continue;
+    const i = docs.findIndex(d => d.id === it.id), loc = docs[i], B = syncBase();
+    if (loc && revOf(loc) === it.updatedAt) { if (!it.deleted) B[it.id] = it.updatedAt; continue; }
     if (!loc && (it.deleted || tombs.some(t => t.id === it.id))) continue;
+    if (loc && !it.force && B[it.id] !== revOf(loc)) { n += takeConf([it]); continue; }   // こちらにも、まだ送っていない直しがある
     n++;
     if (it.deleted) {
-      docs.splice(i, 1); dbDelRid(it.id).catch(() => {});
+      docs.splice(i, 1); dbDelRid(it.id).catch(() => {}); delete B[it.id];
       if (cur === loc) { cur = null; photos = []; setResume(); showView('home'); toast('この作業依頼書は、ほかの端末で削除されました', 4000); }
       continue;
     }
     if (!it.data) continue;
-    const nv = Object.assign({}, it.data);
-    if (loc && loc.count) { nv.thumb = loc.thumb; nv.thumbKey = loc.thumbKey; nv.count = loc.count; }   // 写真はこの端末のものを出す
-    else if (!loc) nv.count = 0;
-    if (loc) { for (const k of Object.keys(loc)) delete loc[k]; Object.assign(loc, nv); if (loc === cur) fillForm(); } else docs.push(nv);
+    const nv = Object.assign({}, it.data), r = mergePh(loc || {}, nv), same = samePh(nv, r);
+    if (loc && loc.count && !nv.count) { nv.thumb = loc.thumb; nv.thumbKey = loc.thumbKey; }
+    Object.assign(nv, r, { count: r.ph.length || (loc && loc.count) || 0 }); B[it.id] = it.updatedAt;
+    if (!same) { bumpRev(nv); syncAgain = true; } else nv.rev = it.updatedAt;
+    if (loc) { for (const k of Object.keys(loc)) delete loc[k]; Object.assign(loc, nv); if (loc === cur) refreshCur(); } else docs.push(nv);
   }
   try { localStorage.setItem(ANK_KEY, JSON.stringify(ank)); } catch (e) {}
   if (n) { saveDocs(true); if (!cur) renderList(); }
   return n;
 }
+/* 開いている依頼書が、ほかの人の直しで変わったとき。入力中の欄とメモはそのままにする */
+async function refreshCur() {
+  const d = cur, a = document.activeElement, k = a && a.dataset && a.dataset.k, v = k && a.value;
+  const old = new Map(photos.map(p => [p.id, p])), mo = $('#memo').hidden ? null : sortedPhotos()[mi];
+  photos = d.ph.map(m => Object.assign(old.get(m.id) || { rid: d.id, blob: null }, m));
+  for (const id of old.keys()) if ((d.phx || []).includes(id)) dbDel(id).catch(() => {});
+  if (mo) mi = sortedPhotos().findIndex(p => p.id === mo.id);
+  fillForm(); if (k) { a.value = v; if (d.f[k] !== v) { d.f[k] = v; touch(); } }
+  if (mo && mi < 0) { $('#memo').hidden = true; mi = -1; }
+  getPhotos();
+}
+/* 同じ依頼書を2台で直していた（または片方で消していた）とき */
+function takeConf(list) {
+  let n = 0;
+  for (const c of list) {
+    const loc = docs.find(d => d.id === c.id), B = syncBase();
+    if (!loc) { if (!c.deleted) { tombs = tombs.filter(t => t.id !== c.id); n += applyRemote([c]); toast('ほかの人が直していたので、削除を取りやめて元に戻しました', 4000); } continue; }
+    n++; syncAgain = true;
+    if (c.deleted || !c.data) { B[c.id] = c.updatedAt; bumpRev(loc); loc.rev = Math.max(loc.rev, c.updatedAt + 1); for (const p of loc.ph || []) delete UP[p.id]; saveUp(); toast('ほかの端末で消されていましたが、こちらで直したので残しました', 4000); continue; }
+    const mine = (loc.updated || 0) >= (c.data.updated || 0), r = mergePh(loc, c.data);
+    const txt = d => JSON.stringify([d.f, d.mats]), diff = txt(loc) !== txt(c.data);
+    if (!mine) { const t = Object.assign({}, c.data); for (const k of Object.keys(loc)) delete loc[k]; Object.assign(loc, t); }
+    Object.assign(loc, r, { count: r.ph.length || loc.count || 0 });
+    B[c.id] = c.updatedAt; loc.rev = Math.max(Date.now(), revOf(loc), c.updatedAt) + 1;
+    if (diff) toast(`ほかの人も同じ依頼書を直していました。文字は、後から直した${mine ? 'こちら' : 'ほかの人'}の分にしました（写真は両方残っています）`, 6000);
+    saveDocs(true); if (loc === cur) refreshCur(); else if (!cur) renderList();
+  }
+  return n;
+}
+
+/* ---------- 写真をGoogleドライブに預ける・受け取る ----------
+   ・送るときは長辺1600pxに縮める（撮った端末には元の大きさのまま残る）
+   ・UP＝もう預けた（または受け取った）写真のid。DELQ＝ドライブから消す写真のid */
+var UP_KEY = 'workOrder.up.v1', DELQ_KEY = 'workOrder.delq.v1', UP = rdJ(UP_KEY, {}), DELQ = rdJ(DELQ_KEY, []);
+var phMiss = new Map(), phLeft = 0, fileOld = false, sending = false, getting = null;
+const saveUp = () => { try { localStorage.setItem(UP_KEY, JSON.stringify(UP)); localStorage.setItem(DELQ_KEY, JSON.stringify(DELQ)); } catch (e) {} };
+function delFiles(ids) { DELQ = [...new Set([...DELQ, ...ids])]; for (const id of ids) delete UP[id]; saveUp(); }
+async function fileCall(o) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 120000);
+  try {
+    // since を先の時刻にしておく：古い同期プログラムだと、ふつうの同期として扱われるため
+    const r = await fetch(syncUrl(), { method: 'POST', signal: c.signal, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action: 'file' }, o, { since: 9e15 })) });
+    if (!r.ok) throw new Error('返事 ' + r.status);
+    const j = await r.json();
+    if (!j.file) { fileOld = true; throw new Error('Google側の同期プログラムが古いままです'); }
+    if (!j.ok) throw new Error(j.error || '返事がおかしい');
+    fileOld = false; return j;
+  } finally { clearTimeout(t); }
+}
+const toB64 = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
+const fromB64 = s => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; };
+async function smaller(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await loadImg(url), k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const b = await toBlob(c, 'image/jpeg', 0.72); return b && b.size < blob.size ? b : blob;
+  } finally { URL.revokeObjectURL(url); }
+}
+function showLeft() { if (!syncErr && !syncing) showSync('ok'); }
+/* まだ預けていない写真を1枚ずつ送る。電波が切れたら、次の同期で続きから送る */
+async function sendFiles(manual) {
+  if (sending || !syncUrl() || (fileOld && !manual)) return;
+  sending = true;
+  try {
+    if (DELQ.length) { const ids = DELQ.slice(0, 50); await fileCall({ op: 'del', ids }); DELQ = DELQ.filter(x => !ids.includes(x)); saveUp(); }
+    await allPh();
+    const have = new Set(await tx('readonly', s => s.getAllKeys(), false, 'imgs')), todo = [];
+    for (const d of docs) (d.ph || []).forEach((p, i) => { if (!UP[p.id] && have.has(p.id)) todo.push({ d, id: p.id, i }); });
+    phLeft = todo.length; showLeft();
+    for (const t of todo) {
+      const r = await tx('readonly', s => s.get(t.id), false, 'imgs');
+      if (r && docs.includes(t.d) && !(t.d.phx || []).includes(t.id)) {
+        const b = await smaller(new Blob([r.buf], { type: r.type })), no = (t.d.f.ankenNo || '').replace(/\D/g, '');
+        await fileCall({ op: 'put', id: t.id, no, name: `作業依頼書_${(t.d.f.koji || '').slice(0, 40)}_写真${t.i + 1}.jpg`, type: 'image/jpeg', b64: await toB64(b) });
+        if ((t.d.phx || []).includes(t.id) || !docs.includes(t.d)) delFiles([t.id]); else { UP[t.id] = 1; saveUp(); }
+      }
+      phLeft--; showLeft();
+    }
+  } catch (e) {
+    if (manual || !fileOld) toast(fileOld ? '写真の共有は、Google側のプログラムを貼り替えると使えます（文字は同期できています）' : `写真を${phLeft ? 'あと' + phLeft + '枚 ' : ''}送れませんでした。電波のある所で「☁」を押すと、続きから送ります`, 5000);
+  } finally { sending = false; showLeft(); }
+}
+/* 前の版で撮った写真を、依頼書の一覧に入れる（1回だけ） */
+async function allPh() {
+  if (UP._all) return;
+  const all = await tx('readonly', s => s.getAll()), by = new Map(); let n = 0;
+  for (const p of all) { if (!by.has(p.rid)) by.set(p.rid, []); by.get(p.rid).push(p); }
+  for (const d of docs) {
+    const l = by.get(d.id); if (!l) continue;
+    for (const p of l) if (!p.img && p.blob) { try { await putImg(p); await dbPut(p); } catch (e) {} }
+    const r = mergePh(d, { ph: l }); if (samePh(d, r)) continue;
+    Object.assign(d, r, { count: r.ph.length }); bumpRev(d); n++;
+  }
+  UP._all = 1; saveUp(); if (n) saveDocs();
+}
+const waitText = p => { const s = phMiss.get(p.id); return !syncUrl() ? '写真は、撮った端末にあります' : s === 'none' ? 'まだ届いていません\n（撮った端末から送られるのを待っています）' : s === 'err' ? '読み込めませんでした\nタップでもう一度' : '写真を読み込んでいます…'; };
+/* 開いている依頼書の、まだ手元にない写真を受け取る */
+function getPhotos() {
+  if (getting) return getting;
+  return getting = (async () => {
+    for (;;) {
+      const d = cur, p = d && syncUrl() && sortedPhotos().find(x => !x.blob && !phMiss.has(x.id)); if (!p) break;
+      let st = '';
+      try {
+        const j = await fileCall({ op: 'get', id: p.id });
+        if (j.b64) {
+          const buf = fromB64(j.b64), blob = new Blob([buf], { type: 'image/jpeg' }), q = Object.assign({}, p, { blob, img: false });
+          await addPhotoRec(q); UP[p.id] = 1; saveUp(); p.img = q.img; p.blob = blob;
+        } else st = 'none';
+      } catch (e) { st = 'err'; }
+      if (st) phMiss.set(p.id, st);
+      if (cur === d) { renderPhotos(); if (!st) summarizeLater(); }
+    }
+  })().finally(() => { getting = null; });
+}
+window.addEventListener('online', () => { if (syncUrl()) syncNow(); });
+
 $('#btnSync').addEventListener('click', () => {
+  if (cur && syncUrl()) { phMiss.clear(); getPhotos(); }
   if (syncUrl()) return syncNow(true);
   const u = (prompt('見積アプリの「設定」→「同期のURL」と同じURLを貼り付けてください。\n（https://script.google.com/macros/s/…/exec）\n人に教えないでください。') || '').trim();
   if (!u) return;
   if (!SYNC_RE.test(u)) return toast('URLの形が違います。「https://script.google.com/macros/s/」で始まり「/exec」で終わるURLです', 5000);
-  cfg.syncUrl = u; saveCfg(); syncSt = { since: 0, pushed: 0, at: 0 }; saveSync(); syncNow(true);
+  cfg.syncUrl = u; saveCfg(); syncSt = { since: 0, pushed: 0, at: 0, base: {} }; saveSync(); syncNow(true);
 });
 setInterval(() => { if (document.visibilityState === 'visible' && syncUrl() && !syncing) syncNow(); }, 180000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && syncUrl()) syncNow(); });
